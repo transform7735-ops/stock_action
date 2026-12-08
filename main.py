@@ -72,6 +72,7 @@ def main() -> int:
         syncer = NotionSync(token, db_id)
 
     total = {"created": 0, "updated": 0, "failed": 0}
+    empty_weeks = []
     for week in weeks:
         log.info("=== %s 수집 시작 ===", week)
         records = collect(
@@ -81,7 +82,8 @@ def main() -> int:
             sector_map=sector_map,
         )
         if not records:
-            log.warning("%s: 수집된 레코드가 없다.", week.label)
+            log.error("%s: 수집된 레코드가 없다 (KRX 로그인·휴장 여부를 확인).", week.label)
+            empty_weeks.append(week.label)
             continue
 
         if args.dry_run:
@@ -103,6 +105,11 @@ def main() -> int:
         # 실패가 있으면 워크플로를 실패로 표시해 알림을 받는다
         if total["failed"]:
             return 1
+    # 한 주라도 0건이면 실패로 끝낸다. 성공으로 끝나면 다음 단계(보고서)가 지난주 데이터로
+    # 지난주 페이지를 덮어쓰고 새 주 보고서는 만들지 않는데도 알림이 오지 않는다 (2026-W49 사례).
+    if empty_weeks:
+        log.error("수집 0건 주차: %s → 실패로 종료 (Actions에서 다시 실행하세요)", ", ".join(empty_weeks))
+        return 1
     return 0
 
 
