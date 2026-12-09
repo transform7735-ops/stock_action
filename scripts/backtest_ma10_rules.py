@@ -67,8 +67,23 @@ def market_weak_before(day) -> bool | None:
     return MARKET_WEAK[max(keys)] if keys else None
 
 
+def load_market(mk: pd.DataFrame | None) -> None:
+    if mk is None or mk.empty:
+        log.warning("시장 지표(%s) 시세가 없어 국면별 익절은 강세로만 처리됩니다", MARKET_PROXY)
+        return
+    mk = mk.copy()
+    mk["일자"] = pd.to_datetime(mk["일자"])
+    mw = to_weekly(mk)
+    mw["주말일"] = pd.to_datetime(mw["주말일"])
+    if mw["주말일"].iloc[-1].weekday() != 4:
+        mw = mw.iloc[:-1]
+    mw = mw[mw["MA10"].notna()]
+    MARKET_WEAK.update(dict(zip(mw["주말일"], mw["종가"] < mw["MA10"])))
+    log.info("시장 국면: 약세 %d주 / 전체 %d주", sum(MARKET_WEAK.values()), len(MARKET_WEAK))
+
+
 def simulate(daily: pd.DataFrame, weekly: pd.DataFrame, start: pd.Timestamp, tp: float, sl: float,
-             cost: float, include_above: bool) -> list[dict]:
+             cost: float, include_above: bool, allowed_days: set | None = None) -> list[dict]:
     d = daily[daily["거래량"] > 0].sort_values("일자").reset_index(drop=True)
     wk = weekly.copy()
     wk["주말일"] = pd.to_datetime(wk["주말일"])
@@ -79,6 +94,8 @@ def simulate(daily: pd.DataFrame, weekly: pd.DataFrame, start: pd.Timestamp, tp:
     # 신호: 시작일 이후 끝난 주의 돌파
     sig = wk[(wk["주말일"] >= start) & wk["MA10"].notna()]
     signal_days = set(sig.loc[sig["돌파"], "주말일"])
+    if allowed_days is not None:  # 수급 동반 주만 신호로 인정
+        signal_days &= allowed_days
     if include_above and not sig.empty:
         first = sig.iloc[0]
         if first["종가"] > first["MA10"]:
@@ -170,17 +187,7 @@ def main() -> int:
     end = datetime.strptime(a.end, "%Y-%m-%d").date()
     fetch_from = start.date() - timedelta(weeks=30)
     prices = load_prices(list(UNIVERSE) + [MARKET_PROXY], fetch_from, end, a.prices_csv)
-    mk = prices.pop(MARKET_PROXY, None)
-    if mk is not None and not mk.empty:
-        mk = mk.copy()
-        mk["일자"] = pd.to_datetime(mk["일자"])
-        mw = to_weekly(mk)
-        mw["주말일"] = pd.to_datetime(mw["주말일"])
-        if mw["주말일"].iloc[-1].weekday() != 4:
-            mw = mw.iloc[:-1]
-        mw = mw[mw["MA10"].notna()]
-        MARKET_WEAK.update(dict(zip(mw["주말일"], mw["종가"] < mw["MA10"])))
-        log.info("시장 국면: 약세 %d주 / 전체 %d주", sum(MARKET_WEAK.values()), len(MARKET_WEAK))
+    load_market(prices.pop(MARKET_PROXY, None))
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -218,16 +225,26 @@ def main() -> int:
     return 0
 
 
+def _tp_value(v: str) -> float:
+    return 999.0 if v.strip() in ("없음", "none", "0") else float(v)
+
+
+def parse_tp(spec: str, sl: float):
+    """'15' 고정, '8/20' 약세/강세, '없음' 익절 없이 10주선 이탈·손절로만 매도."""
+    show = lambda x: "없음" if x >= 999 else f"{x:g}"
+    if "/" in spec:
+        lo, hi = (_tp_value(v) for v in spec.split("/"))
+        return (lo / 100, hi / 100), f"약세{show(lo)}/강세{show(hi)}", "국면별"
+    v = _tp_value(spec)
+    return v / 100, show(v), ("-" if v >= 999 else f"{v / sl:.2f}:1")
+
+
 def tp_grid(prices, start, tps, sl, cost, out) -> list[str]:
     """손절 고정, 익절률만 바꿔 가며 같은 조건으로 다시 돌린다."""
     rows = []
     for label, inc in [("기본(돌파만)", False), ("변형(시작 시 선 위 포함)", True)]:
         for spec in tps:
-            if "/" in spec:  # "8/15" = 시장 약세면 8%, 강세면 15%
-                lo, hi = (float(v) for v in spec.split("/"))
-                tp, tp_label, ratio = (lo / 100, hi / 100), f"약세{lo:g}/강세{hi:g}", "국면별"
-            else:
-                tp, tp_label, ratio = float(spec) / 100, f"{float(spec):g}", f"{float(spec) / sl:.2f}:1"
+            tp, tp_label, ratio = parse_tp(spec, sl)
             tr, per = run(prices, start, tp, sl / 100, cost / 100, inc)
             n = len(tr)
             reasons = tr["사유_매도"] if n else pd.Series(dtype=str)

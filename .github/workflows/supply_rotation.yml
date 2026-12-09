@@ -1,0 +1,57 @@
+name: 수급 갈아타기 10주선 백테스트
+
+on:
+  workflow_dispatch:
+    inputs:
+      tp_grid:
+        description: '익절률 후보(%, 쉼표). 8/20 = 약세장 8%·강세장 20%, 없음 = 익절 없이 10주선 이탈·손절로만'
+        required: false
+        default: '5,8,10,15,20,25,30,없음,8/20,8/없음'
+        type: string
+      lookback:
+        description: '수급 등장 후 몇 주 안의 돌파까지 인정할지'
+        required: false
+        default: '2'
+        type: string
+      slots:
+        description: '동시 보유 최대 종목 수(자금 칸 수)'
+        required: false
+        default: '10'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt tabulate
+      - name: 시세 캐시 복원
+        uses: actions/cache@v4
+        with:
+          path: .cache/ma10
+          key: ma10-ohlcv-${{ github.run_id }}
+          restore-keys: ma10-ohlcv-
+      - name: 백테스트
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: |
+          python scripts/backtest_supply_rotation.py --tp-grid "${{ inputs.tp_grid }}" \
+            --lookback "${{ inputs.lookback }}" --slots "${{ inputs.slots }}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: supply-rotation-backtest
+          path: reports/supply_rotation/
+          if-no-files-found: ignore
