@@ -1,0 +1,38 @@
+name: 수급 DB 과거 주차 채우기
+
+# 과거 주차를 한꺼번에 노션 수급 DB에 넣는다. 레코드키(주차_종목_주체)로 upsert하므로
+# 이미 있는 주차를 다시 돌려도 중복되지 않는다. 주간 보고서는 만들지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      start_week:
+        description: '시작 주차 (예: 2025-W02)'
+        required: true
+        type: string
+      end_week:
+        description: '끝 주차 (예: 2026-W35)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: 과거 주차 수집 및 적재
+        env:
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          NOTION_DATABASE_ID: ${{ secrets.NOTION_DATABASE_ID }}
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: python main.py --weeks "${{ inputs.start_week }}" "${{ inputs.end_week }}"
