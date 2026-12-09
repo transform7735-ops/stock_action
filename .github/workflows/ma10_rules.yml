@@ -12,6 +12,11 @@ on:
         description: '종료일 (비우면 오늘)'
         required: false
         type: string
+      tp_grid:
+        description: '익절률 후보(%, 쉼표). 비우면 비교 생략'
+        required: false
+        default: '5,6,7,8,9,10,12,15,20,25'
+        type: string
 
 permissions:
   contents: read
@@ -34,9 +39,11 @@ jobs:
           TZ: Asia/Seoul
           START: ${{ inputs.start }}
           END: ${{ inputs.end }}
+          TP_GRID: ${{ inputs.tp_grid }}
         run: |
           ARGS=(--start "${START:-2026-10-12}")
           if [ -n "$END" ]; then ARGS+=(--end "$END"); fi
+          if [ -n "$TP_GRID" ]; then ARGS+=(--tp-grid "$TP_GRID"); fi
           python scripts/backtest_ma10_rules.py "${ARGS[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()

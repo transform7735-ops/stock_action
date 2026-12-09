@@ -144,6 +144,7 @@ def main() -> int:
     ap.add_argument("--sl", type=float, default=8.0)
     ap.add_argument("--cost", type=float, default=0.25, help="왕복 비용 %%")
     ap.add_argument("--prices-csv")
+    ap.add_argument("--tp-grid", default="", help="익절률 후보(%%) 쉼표 목록, 예: 5,8,10,15 — 손절은 --sl 고정")
     ap.add_argument("--out", default=str(ROOT / "reports" / "ma10_rules"))
     a = ap.parse_args()
 
@@ -181,9 +182,42 @@ def main() -> int:
             lines.append("### 종목별")
             lines.append(per.to_markdown(index=False, floatfmt=".2f"))
             lines.append("")
+    if a.tp_grid:
+        lines += tp_grid(prices, start, [float(x) for x in a.tp_grid.split(",") if x.strip()], a.sl, a.cost, out)
     (out / "ma10_rules.md").write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
     return 0
+
+
+def tp_grid(prices, start, tps, sl, cost, out) -> list[str]:
+    """손절 고정, 익절률만 바꿔 가며 같은 조건으로 다시 돌린다."""
+    rows = []
+    for label, inc in [("기본(돌파만)", False), ("변형(시작 시 선 위 포함)", True)]:
+        for tp in tps:
+            tr, per = run(prices, start, tp / 100, sl / 100, cost / 100, inc)
+            n = len(tr)
+            reasons = tr["사유_매도"] if n else pd.Series(dtype=str)
+            rows.append({
+                "규칙": label, "익절%": tp, "손익비": f"{tp / sl:.2f}:1", "매매": n,
+                "익절": int(reasons.str.startswith("익절").sum()),
+                "손절": int(reasons.str.startswith("손절").sum()),
+                "10주선이탈": int(reasons.str.startswith("10주선").sum()),
+                "보유중": int(tr["보유중"].sum()) if n else 0,
+                "승률%": (tr["수익률%"] > 0).mean() * 100 if n else None,
+                "평균%": tr["수익률%"].mean() if n else None,
+                "합계%p": tr["수익률%"].sum() if n else 0.0,
+                "28종목 포트폴리오%": per["누적수익률%"].fillna(0).mean(),
+                "매매종목만%": per.loc[per["매매수"].fillna(0) > 0, "누적수익률%"].mean() if n else None,
+            })
+    g = pd.DataFrame(rows)
+    g.to_csv(out / "tp_grid.csv", index=False)
+    lines = [f"## 익절률 비교 (손절 -{sl:g}% 고정)", ""]
+    for label in g["규칙"].unique():
+        sub = g[g["규칙"] == label]
+        best = sub.loc[sub["28종목 포트폴리오%"].idxmax()]
+        lines += [f"### {label} — 최고 익절 {best['익절%']:g}% (포트폴리오 {best['28종목 포트폴리오%']:+.2f}%)",
+                  sub.drop(columns="규칙").to_markdown(index=False, floatfmt=".2f"), ""]
+    return lines
 
 
 if __name__ == "__main__":
