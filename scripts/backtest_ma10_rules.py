@@ -178,6 +178,9 @@ def main() -> int:
             lines.append("")
             lines.append(tr.to_markdown(index=False, floatfmt=".2f") if n else "")
             lines.append("")
+            lines.append("### 종목별")
+            lines.append(per.to_markdown(index=False, floatfmt=".2f"))
+            lines.append("")
     (out / "ma10_rules.md").write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
     return 0
