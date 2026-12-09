@@ -56,6 +56,17 @@ UNIVERSE = {
 }
 
 
+# 시장 국면: KODEX 200(069500) 주봉 종가가 10주선 아래면 약세. {주말일: 약세여부}
+MARKET_PROXY = "069500"
+MARKET_WEAK: dict = {}
+
+
+def market_weak_before(day) -> bool | None:
+    """day 이전에 확정된 마지막 주의 시장 약세 여부."""
+    keys = [k for k in MARKET_WEAK if k < day]
+    return MARKET_WEAK[max(keys)] if keys else None
+
+
 def simulate(daily: pd.DataFrame, weekly: pd.DataFrame, start: pd.Timestamp, tp: float, sl: float,
              cost: float, include_above: bool) -> list[dict]:
     d = daily[daily["거래량"] > 0].sort_values("일자").reset_index(drop=True)
@@ -80,10 +91,17 @@ def simulate(daily: pd.DataFrame, weekly: pd.DataFrame, start: pd.Timestamp, tp:
             continue
         if pos is None and pending:
             pos = {"매수일": day, "매수가": float(r["시가"]), "사유_매수": pending}
+            if isinstance(tp, tuple):  # (약세장 익절, 강세장 익절)
+                weak = market_weak_before(day)
+                pos["시장"] = "약세" if weak else "강세"
+                pos["익절기준%"] = (tp[0] if weak else tp[1]) * 100
+            else:
+                pos["익절기준%"] = tp * 100
             pending = False
         if pos is not None:
             ep = pos["매수가"]
-            tp_px, sl_px = ep * (1 + tp), ep * (1 - sl)
+            cur_tp = pos["익절기준%"] / 100
+            tp_px, sl_px = ep * (1 + cur_tp), ep * (1 - sl)
             exit_px = reason = None
             if day > pos["매수일"] and r["시가"] <= sl_px:
                 exit_px, reason = float(r["시가"]), "손절(갭)"
@@ -92,7 +110,7 @@ def simulate(daily: pd.DataFrame, weekly: pd.DataFrame, start: pd.Timestamp, tp:
             elif r["저가"] <= sl_px:
                 exit_px, reason = sl_px, "손절 -%d%%" % round(sl * 100)
             elif r["고가"] >= tp_px:
-                exit_px, reason = tp_px, "익절 +%d%%" % round(tp * 100)
+                exit_px, reason = tp_px, "익절 +%d%%" % round(cur_tp * 100)
             elif day in week_end:
                 c, ma, _ = week_end[day]
                 if pd.notna(ma) and c < ma:
@@ -151,7 +169,18 @@ def main() -> int:
     start = pd.Timestamp(a.start)
     end = datetime.strptime(a.end, "%Y-%m-%d").date()
     fetch_from = start.date() - timedelta(weeks=30)
-    prices = load_prices(list(UNIVERSE), fetch_from, end, a.prices_csv)
+    prices = load_prices(list(UNIVERSE) + [MARKET_PROXY], fetch_from, end, a.prices_csv)
+    mk = prices.pop(MARKET_PROXY, None)
+    if mk is not None and not mk.empty:
+        mk = mk.copy()
+        mk["일자"] = pd.to_datetime(mk["일자"])
+        mw = to_weekly(mk)
+        mw["주말일"] = pd.to_datetime(mw["주말일"])
+        if mw["주말일"].iloc[-1].weekday() != 4:
+            mw = mw.iloc[:-1]
+        mw = mw[mw["MA10"].notna()]
+        MARKET_WEAK.update(dict(zip(mw["주말일"], mw["종가"] < mw["MA10"])))
+        log.info("시장 국면: 약세 %d주 / 전체 %d주", sum(MARKET_WEAK.values()), len(MARKET_WEAK))
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -183,7 +212,7 @@ def main() -> int:
             lines.append(per.to_markdown(index=False, floatfmt=".2f"))
             lines.append("")
     if a.tp_grid:
-        lines += tp_grid(prices, start, [float(x) for x in a.tp_grid.split(",") if x.strip()], a.sl, a.cost, out)
+        lines += tp_grid(prices, start, [x.strip() for x in a.tp_grid.split(",") if x.strip()], a.sl, a.cost, out)
     (out / "ma10_rules.md").write_text("\n".join(lines), encoding="utf-8")
     print("\n".join(lines))
     return 0
@@ -193,12 +222,17 @@ def tp_grid(prices, start, tps, sl, cost, out) -> list[str]:
     """손절 고정, 익절률만 바꿔 가며 같은 조건으로 다시 돌린다."""
     rows = []
     for label, inc in [("기본(돌파만)", False), ("변형(시작 시 선 위 포함)", True)]:
-        for tp in tps:
-            tr, per = run(prices, start, tp / 100, sl / 100, cost / 100, inc)
+        for spec in tps:
+            if "/" in spec:  # "8/15" = 시장 약세면 8%, 강세면 15%
+                lo, hi = (float(v) for v in spec.split("/"))
+                tp, tp_label, ratio = (lo / 100, hi / 100), f"약세{lo:g}/강세{hi:g}", "국면별"
+            else:
+                tp, tp_label, ratio = float(spec) / 100, f"{float(spec):g}", f"{float(spec) / sl:.2f}:1"
+            tr, per = run(prices, start, tp, sl / 100, cost / 100, inc)
             n = len(tr)
             reasons = tr["사유_매도"] if n else pd.Series(dtype=str)
             rows.append({
-                "규칙": label, "익절%": tp, "손익비": f"{tp / sl:.2f}:1", "매매": n,
+                "규칙": label, "익절%": tp_label, "손익비": ratio, "매매": n,
                 "익절": int(reasons.str.startswith("익절").sum()),
                 "손절": int(reasons.str.startswith("손절").sum()),
                 "10주선이탈": int(reasons.str.startswith("10주선").sum()),
@@ -208,6 +242,7 @@ def tp_grid(prices, start, tps, sl, cost, out) -> list[str]:
                 "합계%p": tr["수익률%"].sum() if n else 0.0,
                 "28종목 포트폴리오%": per["누적수익률%"].fillna(0).mean(),
                 "매매종목만%": per.loc[per["매매수"].fillna(0) > 0, "누적수익률%"].mean() if n else None,
+                **({f"{y}년 합계%p": g["수익률%"].sum() for y, g in tr.groupby(pd.to_datetime(tr["매수일"]).dt.year)} if n else {}),
             })
     g = pd.DataFrame(rows)
     g.to_csv(out / "tp_grid.csv", index=False)
@@ -215,7 +250,7 @@ def tp_grid(prices, start, tps, sl, cost, out) -> list[str]:
     for label in g["규칙"].unique():
         sub = g[g["규칙"] == label]
         best = sub.loc[sub["28종목 포트폴리오%"].idxmax()]
-        lines += [f"### {label} — 최고 익절 {best['익절%']:g}% (포트폴리오 {best['28종목 포트폴리오%']:+.2f}%)",
+        lines += [f"### {label} — 최고 익절 {best['익절%']}% (포트폴리오 {best['28종목 포트폴리오%']:+.2f}%)",
                   sub.drop(columns="규칙").to_markdown(index=False, floatfmt=".2f"), ""]
     return lines
 
