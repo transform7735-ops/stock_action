@@ -1,0 +1,46 @@
+name: 10주선 규칙 백테스트
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: '시작일 (보고서 다음 주 월요일)'
+        required: false
+        default: '2026-10-12'
+        type: string
+      end:
+        description: '종료일 (비우면 오늘)'
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.txt tabulate
+      - name: 백테스트
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+          START: ${{ inputs.start }}
+          END: ${{ inputs.end }}
+        run: |
+          ARGS=(--start "${START:-2026-10-12}")
+          if [ -n "$END" ]; then ARGS+=(--end "$END"); fi
+          python scripts/backtest_ma10_rules.py "${ARGS[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ma10-rules-backtest
+          path: reports/ma10_rules/
+          if-no-files-found: ignore
